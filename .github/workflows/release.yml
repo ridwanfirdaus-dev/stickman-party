@@ -3,10 +3,114 @@ name: Release
 on:
   workflow_dispatch:
   push:
+  pull_request:
+    branches:
+      - main
+      - dev
 
 jobs:
+  build:
+    name: Validate and build patch bundle
+    if: github.event_name != 'push' || github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle and restore cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Write build and compatibility reports
+        run: |
+          mkdir -p ci-artifacts
+          cat > ci-artifacts/build-info.md <<EOF
+          # Build information
+
+          - Repository: \`${GITHUB_REPOSITORY}\`
+          - Commit: \`${GITHUB_SHA}\`
+          - Ref: \`${GITHUB_REF_NAME}\`
+          - Event: \`${GITHUB_EVENT_NAME}\`
+          - Java: 21 (Temurin)
+          - Build command: \`./gradlew :patches:test :patches:buildAndroid --no-daemon --stacktrace\`
+          EOF
+          cat > ci-artifacts/target-compatibility.md <<'EOF'
+          # Target compatibility report
+
+          **Status: NOT VERIFIED — do not treat this build as a Stickman Party patch.**
+
+          The repository still contains template/example patch sources. No Stickman Party-specific
+          Morphe patch or verified fingerprint is present. A local APKPure XAPK was identified as
+          package `com.PlayMax.playergames`, version `2.4.9.2` (version code `88`), but it has not
+          been verified as the Google Play build. Its Unity IL2CPP native libraries also mean the
+          game's managed gameplay logic has not been shown to be patchable through these template
+          DEX fingerprints. This build validates the repository bundle only; it does not establish
+          compatibility with the game or any currency, item, or purchase behavior.
+          EOF
+
+      - name: Validate and build Android patch bundle
+        id: validate_build
+        run: |
+          set -o pipefail
+          ./gradlew :patches:test :patches:buildAndroid --no-daemon --stacktrace 2>&1 | tee ci-artifacts/build.log
+
+      - name: Locate generated MPP
+        if: success()
+        run: |
+          shopt -s nullglob
+          files=(patches/build/libs/*.mpp)
+          if (( ${#files[@]} == 0 )); then
+            echo '::error::No .mpp file was generated.'
+            exit 1
+          fi
+          printf 'Generated MPP files:\n' >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- `%s`\n' "${files[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload patch bundle and reports
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stickman-party-morphe-patches
+          path: |
+            patches/build/libs/*.mpp
+            ci-artifacts/build-info.md
+            ci-artifacts/target-compatibility.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Preserve build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stickman-party-morphe-patches-build-logs
+          path: ci-artifacts/build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Add build summary
+        if: always()
+        run: |
+          {
+            echo '## Stickman Party Morphe patches CI'
+            echo
+            echo "- Event: \`${GITHUB_EVENT_NAME}\`"
+            echo "- Ref: \`${GITHUB_REF_NAME}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Build step: \`${{ steps.validate_build.outcome || 'not run' }}\`"
+            echo '- Target compatibility: **not verified**; see the compatibility report attached to a successful build.'
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Release
+    if: github.event_name != 'pull_request'
     permissions:
       contents: write
       packages: write
