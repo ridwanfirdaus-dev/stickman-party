@@ -11,7 +11,10 @@ on:
 jobs:
   build:
     name: Validate and build patch bundle
-    if: github.event_name != 'push' || github.ref == 'refs/heads/dev'
+    if: >-
+      github.event_name != 'push' ||
+      github.ref == 'refs/heads/dev' ||
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -110,7 +113,8 @@ jobs:
 
   release:
     name: Release
-    if: github.event_name != 'pull_request'
+    needs: build
+    if: ${{ github.event_name != 'pull_request' && needs.build.result == 'success' }}
     permissions:
       contents: write
       packages: write
